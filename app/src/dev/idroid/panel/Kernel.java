@@ -153,6 +153,8 @@ final class Kernel {
         if (device.ios()) {
             cmd.add("--wifi-socket");
             cmd.add(WifiLink.socketPath(c).getPath());
+            cmd.add("--biometric-socket");
+            cmd.add(BiometricLink.socketPath(c).getPath());
         }
         // Read once so a change during startup takes effect on the next boot.
         File root = new File(home, "root");
@@ -301,6 +303,8 @@ final class Kernel {
             if (device.ios()) {
                 WifiLink.start(c);
                 WifiLink.poke();
+                BiometricLink.start(c);
+                BiometricLink.poke();
             }
             watchEnd(c.getApplicationContext(), process, ended, thisBoot);
             return State.RUNNING;
@@ -777,6 +781,7 @@ final class Kernel {
     static synchronized void shutdown() {
         BackgroundService.stop();
         WifiLink.stop();
+        BiometricLink.stop();
         ExitReport.finish();
         TorchLink.turnOff();
         killAll();

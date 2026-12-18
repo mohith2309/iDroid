@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "battery.h"
+#include "biometric.h"
 #include "sensors.h"
 #include "log.h"
 #include "panel_reader.h"
@@ -1421,6 +1422,211 @@ void wifi_after_fork(bool child) {
     g_wifi_client = g_wifi_listener = g_wifi_wake = -1;
   }
   g_wifi_fds_lock.unlock();
+}
+
+namespace {
+
+std::mutex g_bio_fds_lock;
+int g_bio_listener = -1;
+int g_bio_client = -1;
+int g_bio_wake = -1;
+std::atomic<bool> g_bio_stop{false};
+
+struct BioReqWatchCtx {
+  int wake_fd;
+  uint32_t start_gen;
+  std::atomic<bool>* stop_flag;
+};
+
+// Wakes the client session when the guest queues an authentication request, the same way
+// the Wi-Fi link forwards scan commands: the arena's generation word is the only thing
+// shared between the guest's process and this one.
+void* bio_req_watch(void* arg) {
+  auto* ctx = static_cast<BioReqWatchCtx*>(arg);
+  const int wake = ctx->wake_fd;
+  uint32_t seen = ctx->start_gen;
+  std::atomic<bool>* stop = ctx->stop_flag;
+  delete ctx;
+
+  auto* gen = biometric::request_generation();
+  if (!gen) return nullptr;
+  while (!stop->load(std::memory_order_acquire)) {
+    const uint32_t now = gen->load(std::memory_order_acquire);
+    if (now != seen) {
+      seen = now;
+      const uint64_t one = 1;
+      ssize_t w = write(wake, &one, sizeof one);
+      if (w < 0 && errno == EBADF) break;
+      continue;
+    }
+    shm::wait(gen, seen, -1);
+  }
+  return nullptr;
+}
+
+void run_bio_client_session(int fd, int wake, uint32_t* cursor) {
+  biometric::set_client_connected(true);
+  timeval tv{2, 0};
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+
+  auto flush_requests = [&]() -> bool {
+    biometric::Request req{};
+    uint32_t next_seq = *cursor;
+    while (biometric::next_request(*cursor, &req, &next_seq)) {
+      *cursor = next_seq;
+      if (!write_all(fd, &req, sizeof req)) return false;
+    }
+    return true;
+  };
+
+  uint8_t rec[16] = {};
+  size_t have = 0;
+  if (!flush_requests()) {
+    biometric::set_client_connected(false);
+    return;
+  }
+  for (;;) {
+    pollfd fds[2] = {{fd, POLLIN, 0}, {wake, POLLIN, 0}};
+    const int n = poll(fds, wake >= 0 ? 2 : 1, -1);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (wake >= 0 && (fds[1].revents & POLLIN)) {
+      uint64_t val = 0;
+      while (read(wake, &val, sizeof val) > 0) {}
+      if (!flush_requests()) break;
+    }
+    if (fds[0].revents & (POLLHUP | POLLERR)) break;
+    if (!(fds[0].revents & POLLIN)) continue;
+    const ssize_t r = read(fd, rec + have, sizeof rec - have);
+    if (r <= 0) {
+      if (r < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+      break;
+    }
+    have += static_cast<size_t>(r);
+    if (have < sizeof rec) continue;
+    have = 0;
+    uint32_t magic = 0;
+    memcpy(&magic, rec, 4);
+    if (magic == biometric::kReportMagic) {
+      biometric::Report rep{};
+      memcpy(&rep, rec, sizeof rep);
+      biometric::report(rep);
+    } else if (magic == biometric::kResultMagic) {
+      biometric::Result res{};
+      memcpy(&res, rec, sizeof res);
+      biometric::deliver(res);
+    } else {
+      logf("ikernel: biometric link: unknown record %#x", magic);
+      break;
+    }
+  }
+  biometric::set_client_connected(false);
+}
+
+void* bio_main(void*) {
+  const int ls = g_bio_listener;
+  const int wake = g_bio_wake;
+  const uid_t uid = getuid();
+  uint32_t cursor = biometric::latest_request_seq();
+  while (!g_bio_stop.load(std::memory_order_acquire)) {
+    pollfd fds[2] = {{ls, POLLIN, 0}, {wake, POLLIN, 0}};
+    const int n = poll(fds, wake >= 0 ? 2 : 1, -1);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (wake >= 0 && (fds[1].revents & POLLIN)) {
+      uint64_t val = 0;
+      while (read(wake, &val, sizeof val) > 0) {}
+    }
+    if (!(fds[0].revents & POLLIN)) continue;
+    int fd;
+    {
+      std::lock_guard<std::mutex> hold(g_bio_fds_lock);
+      fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
+      if (fd < 0) {
+        if (errno == EINTR || errno == EAGAIN) continue;
+        break;
+      }
+      g_bio_client = fd;
+    }
+    ucred peer{};
+    socklen_t len = sizeof peer;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) == 0 && peer.uid == uid)
+      run_bio_client_session(fd, wake, &cursor);
+    std::lock_guard<std::mutex> hold(g_bio_fds_lock);
+    close(fd);
+    g_bio_client = -1;
+  }
+  g_bio_stop.store(true, std::memory_order_release);
+  std::lock_guard<std::mutex> hold(g_bio_fds_lock);
+  if (ls >= 0) close(ls);
+  if (wake >= 0) close(wake);
+  g_bio_listener = g_bio_wake = -1;
+  return nullptr;
+}
+
+}  // namespace
+
+bool serve_biometric(const char* path) {
+  int fd = listen_unix(path, "biometric");
+  if (fd < 0) return false;
+  int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if (wake < 0) {
+    logf("ikernel: biometric link: cannot create eventfd: errno %d", errno);
+    close(fd);
+    unlink(path);
+    return false;
+  }
+  g_bio_stop.store(false, std::memory_order_release);
+  g_bio_listener = fd;
+  g_bio_wake = wake;
+
+  pthread_t wt{};
+  auto* ctx = new BioReqWatchCtx{wake, biometric::request_generation_value(), &g_bio_stop};
+  int err = create_host_thread(&wt, nullptr, bio_req_watch, ctx);
+  if (err != 0) {
+    delete ctx;
+    logf("ikernel: biometric link: cannot start request watcher: errno %d", err);
+    close(wake);
+    close(fd);
+    g_bio_listener = g_bio_wake = -1;
+    unlink(path);
+    return false;
+  }
+
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  err = create_host_thread(&t, &attr, bio_main, nullptr);
+  pthread_attr_destroy(&attr);
+  if (err != 0) {
+    logf("ikernel: biometric link: cannot start listener: errno %d", err);
+    g_bio_stop.store(true, std::memory_order_release);
+    pthread_join(wt, nullptr);
+    close(wake);
+    close(fd);
+    g_bio_listener = g_bio_wake = -1;
+    unlink(path);
+    return false;
+  }
+  pthread_detach(wt);
+  return true;
+}
+
+void biometric_before_fork() { g_bio_fds_lock.lock(); }
+
+void biometric_after_fork(bool child) {
+  if (child) {
+    if (g_bio_client >= 0) close(g_bio_client);
+    if (g_bio_listener >= 0) close(g_bio_listener);
+    if (g_bio_wake >= 0) close(g_bio_wake);
+    g_bio_client = g_bio_listener = g_bio_wake = -1;
+  }
+  g_bio_fds_lock.unlock();
 }
 
 bool serve_torch(const char* path) {

@@ -165,6 +165,15 @@ public final class MainActivity extends Activity {
     private final java.lang.ref.WeakReference<MainActivity> self = new java.lang.ref.WeakReference<>(this);
     private static java.lang.ref.WeakReference<MainActivity> visible;
 
+    /**
+     * The panel that is up, for the links that need an activity to show a system dialog over
+     * (BiometricLink's prompt). Null when none is: the caller answers the guest without one.
+     */
+    static MainActivity visible() {
+        MainActivity a = visible == null ? null : visible.get();
+        return a == null || a.isFinishing() || a.isDestroyed() ? null : a;
+    }
+
     /** Closes this task when Settings shuts down all instances. */
     static void closeTask() {
         MainActivity a = visible == null ? null : visible.get();
@@ -841,6 +850,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // The owner may have enrolled or removed a face or finger while iDroid was away.
+        BiometricLink.onResume(this);
         if (!isFinishing() && (AppLanguage.needsRefresh(this)
                 || appliedThemeMode != ThemePrefs.mode(this))) {
             if (pendingQuickActions) {

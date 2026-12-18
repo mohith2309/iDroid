@@ -140,6 +140,13 @@ bool serve_torch(const char* path);
 void torch_before_fork();
 void torch_after_fork(bool child);
 
+// Serves the biometry link from the first process, which lives as long as the system, so a
+// policy evaluated at any point has somewhere to ask. Requests go out and the owner's
+// verdict comes back through kernel/biometric.h.
+bool serve_biometric(const char* path);
+void biometric_before_fork();
+void biometric_after_fork(bool child);
+
 // Serves the Wi-Fi link from the first process. Live Wi-Fi state goes to kernel/wifi.h.
 bool serve_wifi(const char* path);
 void serve_wifi_client(int fd);

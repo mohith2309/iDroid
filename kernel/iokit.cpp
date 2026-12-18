@@ -33,6 +33,7 @@
 #include "aks.h"
 #include "acm.h"
 #include "battery.h"
+#include "biometric.h"
 #include "commpage.h"
 #include "gpu.h"
 #include "hostlink.h"
@@ -4340,6 +4341,21 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               if (!acm::device_owner_policy(inband.data(), inband.size())) {
                 out.ret = kIOReturnUnsupported;
                 return true;
+              }
+              // A policy that biometry alone may satisfy, on a phone whose owner Android can
+              // still be asked to recognise (kernel/biometric.h): raise the host's prompt and
+              // answer satisfied only where Android reported a match. A refusal, a dismissal,
+              // a lockout, an unenrolled sensor or an app that is not there all fall through
+              // to the unsatisfied answer below, which is what this device said before the
+              // bridge existed: nothing here turns the absence of an answer into a yes.
+              if (acm::biometrics_policy(inband.data(), inband.size()) && biometric::available() &&
+                  (biometric::recently_authenticated() ||
+                   biometric::authenticate() == biometric::kOutcomeSuccess)) {
+                if (inband_out < sizeof acm::kSatisfied) { out.ret = kIOReturnNoSpace; return true; }
+                inband_out = sizeof acm::kSatisfied;
+                obytes.assign(inband_out, 0);
+                memcpy(obytes.data(), acm::kSatisfied, inband_out);
+                break;
               }
               if (inband_out < sizeof acm::kUnsatisfiedPasscode) { out.ret = kIOReturnNoSpace; return true; }
               inband_out = sizeof acm::kUnsatisfiedPasscode;

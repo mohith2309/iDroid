@@ -3,6 +3,7 @@
 #include "proc.h"
 
 #include "battery.h"
+#include "biometric.h"
 #include "bsd_aio.h"
 #include "fileport.h"
 #include "gpu.h"
@@ -69,6 +70,7 @@ pid_t fork_guest() {
   hostlink::torch_before_fork();
   wifi::before_fork();
   hostlink::wifi_before_fork();
+  hostlink::biometric_before_fork();
   fileport::before_fork();
   trap::necp_before_fork();
   gpu::before_fork();
@@ -94,6 +96,7 @@ pid_t fork_guest() {
   gpu::after_fork(child == 0);
   trap::necp_after_fork();
   fileport::after_fork(child == 0);
+  hostlink::biometric_after_fork(child == 0);
   hostlink::wifi_after_fork(child == 0);
   wifi::after_fork(child == 0);
   hostlink::torch_after_fork(child == 0);

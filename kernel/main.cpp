@@ -16,6 +16,7 @@
 
 #include "avc.h"
 #include "battery.h"
+#include "biometric.h"
 #include "cpu_topo.h"
 #include "darwin.h"
 #include "fileport.h"
@@ -53,7 +54,7 @@ void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
           "[--phone-display WxH@SCALE] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--serial SERIAL] [--sileo] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
-          "[--scratch DIR] [--pacga-trap] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
+          "[--scratch DIR] [--pacga-trap] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] [--biometric-socket PATH] "
           "[--avc-decoder] [--hevc-decoder] "
           "/guest/program [args...]\n");
   exit(2);
@@ -99,6 +100,7 @@ int main(int argc, char** argv) {
   const char* battery_socket = nullptr;
   const char* torch_socket = nullptr;
   const char* wifi_socket = nullptr;
+  const char* biometric_socket = nullptr;
   int first_pid = -1;
   bool sileo_enabled = false;
   const char* envs[64];
@@ -163,6 +165,7 @@ int main(int argc, char** argv) {
     }
     else if (!strcmp(argv[i], "--torch-socket") && i + 1 < argc) torch_socket = argv[++i];
     else if (!strcmp(argv[i], "--wifi-socket") && i + 1 < argc) wifi_socket = argv[++i];
+    else if (!strcmp(argv[i], "--biometric-socket") && i + 1 < argc) biometric_socket = argv[++i];
     else if (!strcmp(argv[i], "--serial") && i + 1 < argc) iokit::set_serial(argv[++i]);
     else if (!strcmp(argv[i], "--refresh") && i + 1 < argc) {
       // The panel's refresh rate. The framebuffer here reports no timing, so Core Animation
@@ -283,13 +286,16 @@ int main(int argc, char** argv) {
   sensors::init();  // the same for location fixes
   wifi::init();
   torch::init();  // before the first fork: shared torch state and requests
+  biometric::init();  // the same for the owner's authentication state
   if (wifi_socket) wifi::enable();
+  if (biometric_socket) biometric::enable();
   // Start host link listeners before the rest of kernel setup so Android providers
   // connect and send their initial reports while IOKit, IPC, GPU, and VM initialize.
   const bool wait_battery = battery_socket && hostlink::serve_battery(battery_socket);
   if (wait_battery) battery::enable();
   const bool wait_wifi = wifi_socket && hostlink::serve_wifi(wifi_socket);
   if (torch_socket) hostlink::serve_torch(torch_socket);
+  if (biometric_socket) hostlink::serve_biometric(biometric_socket);
   iokit::init();
   // launchd is pid 1; other first programs (tests) get an ordinary pid, since pid 1
   // makes dyld point stdin/stdout/stderr at /dev/null.

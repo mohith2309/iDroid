@@ -62,6 +62,11 @@ bool owner(const std::vector<uint8_t>& v, size_t size) {
 }
 bool owner(const std::vector<uint8_t>& v) { return owner(v, v.size()); }
 
+bool bio(const std::vector<uint8_t>& v, size_t size) {
+  return idroid::acm::biometrics_policy(v.data(), size);
+}
+bool bio(const std::vector<uint8_t>& v) { return bio(v, v.size()); }
+
 }  // namespace
 
 int main() {
@@ -75,6 +80,19 @@ int main() {
   check(sizeof idroid::acm::kUnsatisfiedPasscode == 24, "verdict, header and data: 24 bytes");
   check(reply[0] == 0, "the policy is not satisfied");
   check(reply[1] == 1 && reply[4] == 4, "a passcode requirement with 4 bytes of data");
+
+  // Which policies the host's biometry may answer (kernel/biometric.h). The plain
+  // passcode policy is not one: no passcode is set, and this bridge does not set one.
+  check(!bio(policy), "the passcode's policy is not biometry's to satisfy");
+  check(bio(verify("DeviceOwnerAuthenticationWithBiometrics")), "with biometrics is");
+  check(bio(verify("DeviceOwnerAuthenticationWithBiometricsOrWatch")),
+        "and the variants that name biometrics");
+  check(!bio(verify("DeviceOwnerAuthenticationWithWatch")), "the watch's alone is not");
+  check(!bio(verify("DeviceRegistrationWithBiometrics")), "nor another policy that names it");
+  check(!bio(policy, 24) && !bio(policy, 49), "a name cut short is refused");
+  const auto* yes = idroid::acm::kSatisfied;
+  check(sizeof idroid::acm::kSatisfied == 8, "satisfied is a verdict and no requirement");
+  check(yes[0] == 1 && yes[1] == 0, "its verdict is yes, and nothing is left to meet");
 
   const auto status = request({1, 2, 0});
   check(status.size() == 44, "the ratchet's status request is the 44 bytes seen");

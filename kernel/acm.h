@@ -35,6 +35,28 @@ inline bool device_owner_policy(const void* request, size_t size) {
   return memchr(name, 0, size - kName) && !strncmp(name, kPrefix, sizeof kPrefix - 1);
 }
 
+// The answer to "verify policy" for a policy the owner has just satisfied with the host's
+// biometry (kernel/biometric.h): satisfied (the verdict word the library reads), then no
+// outstanding requirement, since nothing further is needed once the verdict is yes. Only
+// ever answered for a policy that admits biometry, and only while an authentication
+// Android reported successful is still fresh.
+constexpr uint32_t kSatisfied[] = {1, 0};
+
+// True where the request holds a device owner's policy that biometry alone may satisfy
+// (DeviceOwnerAuthenticationWithBiometrics and the variants that name it). The plain
+// DeviceOwnerAuthentication policy is a passcode's, and none is set, so it keeps the
+// unsatisfied answer above: a phone whose owner has no passcode is not one this bridge
+// gives a passcode to.
+inline bool biometrics_policy(const void* request, size_t size) {
+  constexpr size_t kName = 8 + 16;
+  constexpr char kPrefix[] = "DeviceOwnerAuthentication";
+  if (size <= kName) return false;
+  const auto* name = static_cast<const char*>(request) + kName;
+  if (!memchr(name, 0, size - kName)) return false;
+  if (strncmp(name, kPrefix, sizeof kPrefix - 1) != 0) return false;
+  return strstr(name + sizeof kPrefix - 1, "Biometrics") != nullptr;
+}
+
 // SEPControl's request: the command header (8 bytes: 'DRCS', 0x33, version), the context
 // (16), a parameter count (u32) and that many parameters (type u32, length u32, data), then
 // the input's length (u32) and the input. Sets `length` to the number of bytes the answer
